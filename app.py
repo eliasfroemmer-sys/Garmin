@@ -40,27 +40,36 @@ if not garmin_key or not gemini_key:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_garmin_token(api_key: str) -> tuple[str | None, str | None]:
-    try:
-        resp = requests.post(
-            TOKEN_URL,
-            headers={"Authorization": f"ApiKey {api_key}", "Accept": "application/json"},
-            timeout=20,
-        )
-    except requests.RequestException as exc:
-        return None, f"Netzwerkfehler beim Token-Abruf: {exc}"
+    headers_variants = [
+        {"Authorization": f"ApiKey {api_key}"},
+        {"Authorization": f"ApiKey {api_key}", "Accept": "*/*"},
+    ]
 
-    if resp.status_code != 200:
-        return None, f"Token-HTTP {resp.status_code}: {resp.text[:300]}"
+    last_err = None
+    for headers in headers_variants:
+        try:
+            resp = requests.post(TOKEN_URL, headers=headers, timeout=20)
+        except requests.RequestException as exc:
+            return None, f"Netzwerkfehler beim Token-Abruf: {exc}"
 
-    try:
-        data = resp.json()
-    except ValueError:
-        return None, f"Ungültiges JSON beim Token-Abruf: {resp.text[:300]!r}"
+        if resp.status_code == 406:
+            last_err = f"Token-HTTP 406: {resp.text[:300]}"
+            continue
 
-    token = data.get("access_token") or data.get("accessToken")
-    if not token:
-        return None, f"Kein access_token in Antwort: {list(data.keys())}"
-    return token, None
+        if resp.status_code != 200:
+            return None, f"Token-HTTP {resp.status_code}: {resp.text[:300]}"
+
+        try:
+            data = resp.json()
+        except ValueError:
+            return None, f"Ungültiges JSON beim Token-Abruf: {resp.text[:300]!r}"
+
+        token = data.get("access_token") or data.get("accessToken")
+        if not token:
+            return None, f"Kein access_token in Antwort: {list(data.keys())}"
+        return token, None
+
+    return None, last_err or "Token-HTTP 406 (NotAcceptableException)"
 
 
 def garmin_get(token: str, path: str, params: dict | None = None) -> tuple[object, str | None]:
