@@ -12,7 +12,7 @@ from google.genai import errors
 BASE_URL = "https://personal.connectapi.garmin.com"
 TOKEN_URL = f"{BASE_URL}/personalapitoken-service/personal-api/personal-api-key/token"
 
-MAX_DAYS = 365  # Fester maximaler Zeitraum (12 Monate) für Trend- & Basislinien-Vergleich
+MAX_DAYS = 365
 GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
 ATHLETE_PROFILE = {
@@ -23,7 +23,7 @@ ATHLETE_PROFILE = {
 }
 
 st.set_page_config(
-    page_title="ApexPulse · Performance OS",
+    page_title="Triathlon & Performance Cockpit",
     page_icon="◆",
     layout="wide",
 )
@@ -36,7 +36,7 @@ st.markdown(
         color: #eef2f7;
       }
       .block-container { padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 1320px; }
-      .bento-hero {
+      .hero-box {
         background: rgba(15, 23, 42, 0.72);
         backdrop-filter: blur(14px);
         border: 1px solid rgba(94, 234, 212, 0.16);
@@ -44,25 +44,22 @@ st.markdown(
         padding: 20px 26px;
         margin-bottom: 16px;
       }
-      .bento-kicker {
+      .kicker {
         font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase;
         color: #2dd4bf; font-weight: 700; margin-bottom: 4px;
       }
-      .bento-headline { font-size: 1.7rem; font-weight: 700; color: #f8fafc; margin: 0; }
-      .bento-sub { color: #94a3b8; font-size: 0.92rem; margin-top: 6px; }
-      .bento-card {
+      .headline { font-size: 1.7rem; font-weight: 700; color: #f8fafc; margin: 0; }
+      .sub { color: #94a3b8; font-size: 0.92rem; margin-top: 6px; }
+      .card {
         background: rgba(15, 23, 42, 0.68);
         border: 1px solid rgba(148, 163, 184, 0.12);
         border-radius: 16px;
         padding: 16px 18px;
         margin-bottom: 12px;
       }
-      .bento-label {
-        font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em;
-        color: #94a3b8; font-weight: 600;
-      }
-      .bento-val { font-size: 1.65rem; font-weight: 700; color: #f8fafc; margin-top: 4px; }
-      .bento-delta { font-size: 0.82rem; color: #2dd4bf; margin-top: 4px; }
+      .label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: #94a3b8; font-weight: 600; }
+      .val { font-size: 1.65rem; font-weight: 700; color: #f8fafc; margin-top: 4px; }
+      .delta { font-size: 0.82rem; color: #2dd4bf; margin-top: 4px; }
       .day-pill {
         background: rgba(15, 23, 42, 0.8);
         border: 1px solid rgba(148, 163, 184, 0.15);
@@ -178,13 +175,13 @@ end_date = dt.date.today()
 start_date = end_date - dt.timedelta(days=MAX_DAYS - 1)
 
 with st.sidebar:
-    st.markdown("### ApexPulse Steuerung")
+    st.markdown("### Steuerung")
     coach_focus = st.text_area(
         "Persönlicher Fokus (optional)",
         value="Stabile Grundlage für die Olympische Distanz im Juni plus nachhaltiger Muskelaufbau.",
         height=95,
     )
-    if st.button("Live synchronisieren", use_container_width=True):
+    if st.button("Live synchronisieren", width="stretch"):
         st.cache_data.clear()
         st.rerun()
     st.caption(f"Zeitraum: {start_date.strftime('%d.%m.%Y')} – {end_date.strftime('%d.%m.%Y')} (365 Tage, alle Sportarten)")
@@ -194,7 +191,6 @@ if token_err or not token:
     st.error(token_err or "Synchronisation fehlgeschlagen.")
     st.stop()
 
-# Aktivitäten laden (alle Disziplinen + GPS-Koordinaten, falls vorhanden)
 activity_rows: list[dict] = []
 start_idx = 0
 while start_idx < 800:
@@ -275,7 +271,6 @@ if not df_daily.empty:
         df_daily["Datum"] = pd.to_datetime(df_daily[d_col], errors="coerce")
         df_daily = df_daily.dropna(subset=["Datum"]).sort_values("Datum")
 
-# Trends (30 Tage vs. Vorperiode)
 cutoff_30 = pd.Timestamp(end_date - dt.timedelta(days=29))
 cutoff_90 = pd.Timestamp(end_date - dt.timedelta(days=89))
 
@@ -310,7 +305,6 @@ if sleep_rows:
         if not vals.empty:
             sleep_avg_h, sleep_nights = float(vals.mean() / 3600.0), int(len(vals))
 
-# Einfacher transparenter Belastungs-/Readiness-Index (0–100) aus Ruhepuls-Drift & Umfang
 form_score = 72
 if rhr_recent is not None and rhr_base is not None:
     form_score += int(round((rhr_base - rhr_recent) * 4))
@@ -321,17 +315,18 @@ if hours_trend_pct is not None:
         form_score -= 10
 form_score = max(30, min(98, form_score))
 
-if rhr_recent is not None and rhr_base is not None and rhr_recent <= rhr_base:
-    hero_msg = "Dein Herz-Kreislauf-System ist stabil auf Kurs."
-else:
-    hero_msg = "Achte auf aktive Erholung und sauberen Grundlagenaufbau."
+hero_msg = (
+    "Herz-Kreislauf-Trend stabil auf Kurs."
+    if (rhr_recent is not None and rhr_base is not None and rhr_recent <= rhr_base)
+    else "Fokus auf saubere Grundlage & Erholung."
+)
 
 st.markdown(
     f"""
-    <div class="bento-hero">
-      <div class="bento-kicker">ApexPulse · Multisport Performance OS</div>
-      <div class="bento-headline">{hero_msg}</div>
-      <div class="bento-sub">
+    <div class="hero-box">
+      <div class="kicker">Triathlon &amp; Performance Cockpit</div>
+      <div class="headline">{hero_msg}</div>
+      <div class="sub">
         Ziel: Olympische Distanz (Juni) &amp; Ironman (2–3 Jahre) · Alle Sportarten der letzten 365 Tage
       </div>
     </div>
@@ -339,34 +334,32 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# --- ROW 1: BENTO KPIs ---
 k1, k2, k3, k4 = st.columns(4)
 with k1:
     dt_txt = f"{hours_trend_pct:+.0f}% vs. 60-Tage-Schnitt" if hours_trend_pct is not None else "Basisaufbau"
     st.markdown(
-        f'<div class="bento-card"><div class="bento-label">Umfang (30 Tage)</div><div class="bento-val">{hours_30:.1f} h</div><div class="bento-delta">{dt_txt}</div></div>',
+        f'<div class="card"><div class="label">Umfang (30 Tage)</div><div class="val">{hours_30:.1f} h</div><div class="delta">{dt_txt}</div></div>',
         unsafe_allow_html=True,
     )
 with k2:
     rd = f"{rhr_recent - rhr_base:+.1f} bpm vs. Jahresbasis" if (rhr_recent and rhr_base) else "Keine Basisdaten"
     st.markdown(
-        f'<div class="bento-card"><div class="bento-label">Ruhepuls (30 Tage)</div><div class="bento-val">{f"{rhr_recent:.0f} bpm" if rhr_recent else "–"}</div><div class="bento-delta">{rd}</div></div>',
+        f'<div class="card"><div class="label">Ruhepuls (30 Tage)</div><div class="val">{f"{rhr_recent:.0f} bpm" if rhr_recent else "–"}</div><div class="delta">{rd}</div></div>',
         unsafe_allow_html=True,
     )
 with k3:
     st.markdown(
-        f'<div class="bento-card"><div class="bento-label">Kraft &amp; Athletik (30 T.)</div><div class="bento-val">{strength_30} Einheiten</div><div class="bento-delta">Basis für Muskelaufbau &amp; Gelenke</div></div>',
+        f'<div class="card"><div class="label">Kraft &amp; Athletik (30 T.)</div><div class="val">{strength_30} Einheiten</div><div class="delta">Muskelaufbau &amp; Gelenkschutz</div></div>',
         unsafe_allow_html=True,
     )
 with k4:
     sl_val = f"{sleep_avg_h:.1f} h" if sleep_avg_h else "Optional"
     vo2_txt = f"VO2max: {vo2_latest:.0f}" if vo2_latest else f"{sleep_nights} Schlafnächte erfasst"
     st.markdown(
-        f'<div class="bento-card"><div class="bento-label">Erholung &amp; Fitness</div><div class="bento-val">{sl_val}</div><div class="bento-delta">{vo2_txt}</div></div>',
+        f'<div class="card"><div class="label">Erholung &amp; Fitness</div><div class="val">{sl_val}</div><div class="delta">{vo2_txt}</div></div>',
         unsafe_allow_html=True,
     )
 
-# --- ROW 2: GAUGE + MULTISPORT-CHARTS + KARTE ---
 g_col, m_col, map_col = st.columns([0.85, 1.35, 1.15])
 
 with g_col:
@@ -381,20 +374,11 @@ with g_col:
                 "bar": {"color": "#2dd4bf"},
                 "bgcolor": "#0f172a",
                 "borderwidth": 0,
-                "steps": [
-                    {"range": [0, 50], "color": "rgba(248,113,113,0.2)"},
-                    {"range": [50, 75], "color": "rgba(251,191,36,0.2)"},
-                    {"range": [75, 100], "color": "rgba(45,212,191,0.22)"},
-                ],
             },
         )
     )
-    fig_g.update_layout(
-        paper_bgcolor="rgba(15,23,42,0.68)",
-        height=310,
-        margin=dict(t=45, b=10, l=22, r=22),
-    )
-    st.plotly_chart(fig_g, use_container_width=True)
+    fig_g.update_layout(paper_bgcolor="rgba(15,23,42,0.68)", height=310, margin=dict(t=45, b=10, l=22, r=22))
+    st.plotly_chart(fig_g, width="stretch")
 
 with m_col:
     if not df_act.empty:
@@ -424,14 +408,14 @@ with m_col:
             margin=dict(t=42, b=15, l=10, r=10),
             legend=dict(orientation="h", y=-0.22),
         )
-        st.plotly_chart(fig_m, use_container_width=True)
+        st.plotly_chart(fig_m, width="stretch")
     else:
         st.info("Keine Aktivitäten im Zeitraum.")
 
 with map_col:
     geo_df = df_act.dropna(subset=["lat", "lon"]) if not df_act.empty else pd.DataFrame()
     if not geo_df.empty:
-        fig_map = px.scatter_mapbox(
+        fig_map = px.scatter_map(
             geo_df,
             lat="lat",
             lon="lon",
@@ -444,21 +428,20 @@ with map_col:
             title="Aktivitäts-Karte (Startpunkte)",
         )
         fig_map.update_layout(
-            mapbox_style="carto-darkmatter",
+            map_style="carto-darkmatter",
             paper_bgcolor="rgba(15,23,42,0.68)",
             margin=dict(t=42, b=8, l=6, r=6),
             showlegend=False,
         )
-        st.plotly_chart(fig_map, use_container_width=True)
+        st.plotly_chart(fig_map, width="stretch")
     else:
         st.markdown(
-            '<div class="bento-card" style="height:310px;display:flex;align-items:center;justify-content:center;text-align:center;">'
-            '<div><div class="bento-label">Aktivitäts-Karte</div>'
+            '<div class="card" style="height:310px;display:flex;align-items:center;justify-content:center;text-align:center;">'
+            '<div><div class="label">Aktivitäts-Karte</div>'
             '<div style="color:#94a3b8;font-size:0.88rem;margin-top:8px;">Keine GPS-Startkoordinaten für diesen Zeitraum geliefert.</div></div></div>',
             unsafe_allow_html=True,
         )
 
-# --- ROW 3: RUHEPULS-TREND ---
 if not df_daily.empty and "restingHeartRate" in df_daily.columns:
     rhr_df = df_daily[["Datum", "restingHeartRate"]].copy()
     rhr_df["Ruhepuls"] = pd.to_numeric(rhr_df["restingHeartRate"], errors="coerce")
@@ -479,21 +462,20 @@ if not df_daily.empty and "restingHeartRate" in df_daily.columns:
             height=260,
             margin=dict(t=40, b=16, l=10, r=10),
         )
-        st.plotly_chart(fig_r, use_container_width=True)
+        st.plotly_chart(fig_r, width="stretch")
 
 st.markdown(
     """
-    <div class="bento-card glossary">
+    <div class="card glossary">
       <strong>Kurz erklärt:</strong>
-      <strong>Ruhepuls</strong> = Schläge pro Minute in Ruhe (sinkender Trend spricht für bessere Grundlagenfitness). ·
-      <strong>VO2max</strong> = maximale Sauerstoffaufnahme als Richtwert deiner Ausdauer. ·
-      <strong>Form- &amp; Erholungsindex</strong> = vereinfachte Einschätzung aus Ruhepuls-Abweichung und Umfangs-Trend (keine medizinische Diagnose).
+      <strong>Ruhepuls</strong> = Herzschläge pro Minute in Ruhe (sinkender Trend spricht für bessere Grundlagenfitness). ·
+      <strong>VO2max</strong> = maximale Sauerstoffaufnahme als Ausdauer-Richtwert. ·
+      <strong>Form- &amp; Erholungsindex</strong> = vereinfachter Trendwert aus Ruhepuls und Umfang (keine medizinische Diagnose).
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-# --- ROW 4: EMPFOHLENE WOCHENSTRUKTUR ---
 st.markdown("### Empfohlene Wochenstruktur (Richtwert für Olympische Distanz + Kraft)")
 week_cols = st.columns(7)
 week_plan = [
@@ -514,8 +496,7 @@ for col, (day, title, detail, color) in zip(week_cols, week_plan):
             unsafe_allow_html=True,
         )
 
-# --- ROW 5: GEMINI COACH (QUICK WINS & DISZIPLIN-TIPPS) ---
-st.markdown("### KI-Coach: Konkrete Empfehlungen für nächste Woche")
+st.markdown("### Coach-Empfehlungen für nächste Woche")
 
 sport_summary = {}
 if not df_act.empty:
@@ -591,4 +572,4 @@ if st.button("Wochen-Empfehlungen & Disziplin-Tipps generieren", type="primary")
     if response is None:
         st.error(f"Analyse gerade nicht verfügbar ({last_err}).")
     else:
-        st.markdown(f'<div class="bento-card">{response.text}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="card">{response.text}</div>', unsafe_allow_html=True)
