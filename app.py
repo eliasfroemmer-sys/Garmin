@@ -7,7 +7,7 @@ st.title("Garmin + Gemini Dashboard")
 
 # --- HIER SCHNELL ANPASSBAR ---
 TIMEFRAME_HINT = "Jahres-Wrap & Ausdauer-Check"
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 CUSTOM_FOCUS = st.text_input(
     "Fokus für die KI (schnell änderbar)",
     value="Fokus auf Wochenumfang, Pace-Trend, Erholung und 3 konkrete Tipps.",
