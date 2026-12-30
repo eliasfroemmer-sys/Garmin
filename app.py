@@ -13,28 +13,61 @@ TOKEN_URL = (
     f"{BASE_URL}/personalapitoken-service/personal-api/personal-api-key/token"
 )
 
+MAX_DAYS = 365  # Fester maximaler Betrachtungszeitraum (12 Monate) für Trendanalyse
+GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+
+ATHLETE_PROFILE = {
+    "alter": 26,
+    "ziel_kurzfristig": "Olympische Distanz Triathlon (Juni)",
+    "ziel_langfristig": "Ironman in 2–3 Jahren",
+    "nebenziele": "Herz-Kreislauf-Gesundheit, Fitness & Muskelaufbau",
+}
+
 st.set_page_config(
-    page_title="Triathlon & Cardio Dashboard",
-    page_icon="🏊",
+    page_title="ApexPulse · Triathlon & Performance",
+    page_icon="◆",
     layout="wide",
 )
 
-st.title("Triathlon, Ausdauer & Herz-Kreislauf Dashboard")
-st.caption("Nur echte Garmin-Personal-API-Daten – Fokus auf Laufen, Rad, Schwimmen, Herz & Erholung.")
-
-# --- HIER SCHNELL ANPASSBAR ---
-DEFAULT_DAYS = 84  # z. B. 28, 84 (12 Wochen) oder 365
-GEMINI_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-]
-# -----------------------------
+st.markdown(
+    """
+    <style>
+      .stApp { background: #0b0f17; color: #eef2f7; }
+      .block-container { padding-top: 1.8rem; padding-bottom: 2.5rem; max-width: 1240px; }
+      .ap-hero {
+        background: linear-gradient(135deg, #121a29 0%, #0e1420 100%);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 16px;
+        padding: 22px 26px;
+        margin-bottom: 18px;
+      }
+      .ap-kicker {
+        font-size: 0.76rem; letter-spacing: 0.12em; text-transform: uppercase;
+        color: #5eead4; font-weight: 700; margin-bottom: 6px;
+      }
+      .ap-title { font-size: 1.75rem; font-weight: 700; margin: 0; color: #f8fafc; }
+      .ap-sub { color: #94a3b8; margin-top: 6px; font-size: 0.95rem; }
+      .ap-card {
+        background: #111827;
+        border: 1px solid rgba(255,255,255,0.07);
+        border-radius: 14px;
+        padding: 16px 18px;
+        margin-bottom: 12px;
+      }
+      .ap-label { font-size: 0.78rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.06em; }
+      .ap-val { font-size: 1.5rem; font-weight: 700; color: #f8fafc; margin-top: 4px; }
+      .ap-delta { font-size: 0.84rem; color: #5eead4; margin-top: 4px; }
+      .ap-glossary { font-size: 0.84rem; color: #cbd5e1; line-height: 1.55; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 garmin_key = st.secrets.get("GARMIN_API_KEY", "").strip()
 gemini_key = st.secrets.get("GEMINI_API_KEY", "").strip()
 
 if not garmin_key or not gemini_key:
-    st.error("Bitte GARMIN_API_KEY und GEMINI_API_KEY in den Streamlit Secrets hinterlegen.")
+    st.error("Konfiguration unvollständig: API-Zugänge fehlen in den App-Secrets.")
     st.stop()
 
 
@@ -47,32 +80,24 @@ def _extract_token_from_text(raw: str) -> str | None:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_garmin_token(api_key: str) -> tuple[str | None, str | None]:
-    headers_variants = [
+    for headers in (
         {"Authorization": f"ApiKey {api_key}"},
         {"Authorization": f"ApiKey {api_key}", "Accept": "*/*"},
-    ]
-
-    last_err = None
-    for headers in headers_variants:
+    ):
         try:
             resp = requests.post(TOKEN_URL, headers=headers, timeout=20)
         except requests.RequestException as exc:
-            return None, f"Netzwerkfehler beim Token-Abruf: {exc}"
-
+            return None, f"Verbindungsfehler: {exc}"
         if resp.status_code == 406:
-            last_err = f"Token-HTTP 406: {resp.text[:300]}"
             continue
-
         if resp.status_code != 200:
-            return None, f"Token-HTTP {resp.status_code}: {resp.text[:300]}"
-
+            return None, f"Authentifizierung fehlgeschlagen (HTTP {resp.status_code})."
         try:
             data = resp.json()
             if isinstance(data, dict):
-                token = data.get("access_token") or data.get("accessToken")
-                if token:
-                    return str(token).strip(), None
-                return None, f"Kein access_token in Antwort: {list(data.keys())}"
+                tok = data.get("access_token") or data.get("accessToken")
+                if tok:
+                    return str(tok).strip(), None
             if isinstance(data, str):
                 jwt_tok = _extract_token_from_text(data)
                 if jwt_tok:
@@ -81,12 +106,10 @@ def fetch_garmin_token(api_key: str) -> tuple[str | None, str | None]:
             jwt_tok = _extract_token_from_text(resp.text)
             if jwt_tok:
                 return jwt_tok, None
-            return None, f"Ungültiges JSON beim Token-Abruf: {resp.text[:300]!r}"
-
-    return None, last_err or "Token-HTTP 406 (NotAcceptableException)"
+    return None, "Token konnte nicht verarbeitet werden."
 
 
-def garmin_get(token: str, path: str, params: dict | None = None) -> tuple[object, str | None]:
+def garmin_get(token: str, path: str, params: dict | None = None) -> object:
     try:
         resp = requests.get(
             f"{BASE_URL}{path}",
@@ -94,17 +117,14 @@ def garmin_get(token: str, path: str, params: dict | None = None) -> tuple[objec
             params=params,
             timeout=25,
         )
-    except requests.RequestException as exc:
-        return None, f"{path}: Netzwerkfehler ({exc})"
-
-    if resp.status_code == 204 or not resp.text.strip():
-        return None, None
-    if resp.status_code != 200:
-        return None, f"{path}: HTTP {resp.status_code} – {resp.text[:200]}"
+    except requests.RequestException:
+        return None
+    if resp.status_code != 200 or not resp.text.strip():
+        return None
     try:
-        return resp.json(), None
+        return resp.json()
     except ValueError:
-        return None, f"{path}: Kein valides JSON"
+        return None
 
 
 def date_chunks(start: dt.date, end: dt.date, max_days: int) -> list[tuple[str, str]]:
@@ -125,403 +145,337 @@ def classify_sport(activity_type: str) -> str:
         return "Radfahren"
     if any(k in t for k in ["swim", "pool", "open_water"]):
         return "Schwimmen"
-    if any(k in t for k in ["strength", "gym", "yoga", "core", "hiit"]):
-        return "Kraft/Athletik"
-    return "Sonstiges"
+    if any(k in t for k in ["strength", "gym", "yoga", "core", "hiit", "calisthenics", "pilates"]):
+        return "Kraft & Athletik"
+    return "Weitere Sportarten"
 
 
-def format_pace_min_per_km(dist_m: float, dur_s: float) -> str | None:
-    if not dist_m or dist_m <= 0 or not dur_s or dur_s <= 0:
+def format_pace(dist_m: float, dur_s: float) -> str | None:
+    if dist_m <= 0 or dur_s <= 0:
         return None
-    sec_per_km = dur_s / (dist_m / 1000.0)
-    mins = int(sec_per_km // 60)
-    secs = int(round(sec_per_km % 60))
-    if secs == 60:
-        mins += 1
-        secs = 0
-    return f"{mins}:{secs:02d} min/km"
+    sec_km = dur_s / (dist_m / 1000.0)
+    m, s = divmod(int(round(sec_km)), 60)
+    if s == 60:
+        m += 1
+        s = 0
+    return f"{m}:{s:02d} min/km"
 
+
+end_date = dt.date.today()
+start_date = end_date - dt.timedelta(days=MAX_DAYS - 1)
 
 with st.sidebar:
-    st.header("Zeitraum & KI-Fokus")
-    days = st.slider("Tage zurück", min_value=14, max_value=365, value=DEFAULT_DAYS, step=7)
-    sport_filter = st.multiselect(
-        "Sportarten filtern",
-        options=["Laufen", "Radfahren", "Schwimmen", "Kraft/Athletik", "Sonstiges"],
-        default=["Laufen", "Radfahren", "Schwimmen"],
+    st.markdown("### Steuerung")
+    coach_focus = st.text_area(
+        "Zusätzlicher Coach-Fokus (optional)",
+        value="Balance zwischen Ausdauer-Grundlage (Juni-Triathlon) und Muskelaufbau halten.",
+        height=95,
     )
-    focus = st.text_area(
-        "KI-Fokus",
-        value=(
-            "Analysiere mein Triathlon-Training (Laufen, Radfahren, Schwimmen), "
-            "Herz-Kreislauf-Belastung, Herzfrequenz und Erholung. "
-            "Gib 3 konkrete Trainingstipps und eine realistische Einschätzung zur Form."
-        ),
-        height=130,
-    )
-    reload_btn = st.button("Daten neu laden", use_container_width=True)
+    if st.button("Daten synchronisieren", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+    st.caption(f"Zeitraum fix: {start_date.strftime('%d.%m.%Y')} – {end_date.strftime('%d.%m.%Y')} (365 Tage, alle Sportarten)")
 
-if reload_btn:
-    st.cache_data.clear()
+st.markdown(
+    f"""
+    <div class="ap-hero">
+      <div class="ap-kicker">ApexPulse · Multisport &amp; Longevity Cockpit</div>
+      <div class="ap-title">Triathlon- &amp; Gesundheits-Performance</div>
+      <div class="ap-sub">
+        Ziel: Olympische Distanz (Juni) &amp; Ironman (2–3 Jahre) · Basis: letzte {MAX_DAYS} Tage · Alle Sportarten inkl. Krafttraining
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 token, token_err = fetch_garmin_token(garmin_key)
 if token_err or not token:
-    st.error(f"Garmin-Authentifizierung fehlgeschlagen: {token_err}")
+    st.error(token_err or "Synchronisation fehlgeschlagen.")
     st.stop()
 
-end_date = dt.date.today()
-start_date = end_date - dt.timedelta(days=days - 1)
-warnings: list[str] = []
-
-# 1. Aktivitäten abrufen (Laufen, Rad, Schwimmen, Kraft etc.)
+# Aktivitäten (alle Disziplinen)
 activity_rows: list[dict] = []
 start_idx = 0
-limit = 100
-while start_idx < 500:
-    payload, err = garmin_get(
+while start_idx < 800:
+    payload = garmin_get(
         token,
         "/activitylist-service/activities/search/activities",
-        {"start": start_idx, "limit": limit},
+        {"start": start_idx, "limit": 100},
     )
-    if err:
-        warnings.append(err)
-        break
     if not isinstance(payload, list) or not payload:
         break
-
     stop_paging = False
     for act in payload:
-        raw_dt = act.get("startTimeLocal") or act.get("startTimeGMT") or ""
+        raw_dt = str(act.get("startTimeLocal") or act.get("startTimeGMT") or "")[:10]
         try:
-            act_date = dt.date.fromisoformat(str(raw_dt)[:10])
+            d = dt.date.fromisoformat(raw_dt)
         except ValueError:
             continue
-        if act_date < start_date:
+        if d < start_date:
             stop_paging = True
             continue
-        if act_date <= end_date:
+        if d <= end_date:
             activity_rows.append(act)
-
-    if stop_paging or len(payload) < limit:
+    if stop_paging or len(payload) < 100:
         break
-    start_idx += limit
+    start_idx += 100
 
-# 2. Daily Summaries (für Ruhepuls, Stress, Intensitätsminuten)
+# Daily Summaries (Herz-Kreislauf & Stress)
 daily_rows: list[dict] = []
 for s_str, e_str in date_chunks(start_date, end_date, 365):
-    payload, err = garmin_get(
+    payload = garmin_get(
         token,
         "/usersummary-service/v2/dailysummaries",
         {"startDate": s_str, "endDate": e_str},
     )
-    if err:
-        warnings.append(err)
-    elif isinstance(payload, list):
+    if isinstance(payload, list):
         daily_rows.extend(payload)
     elif isinstance(payload, dict):
         items = payload.get("dailySummaries") or payload.get("data") or []
         if isinstance(items, list):
             daily_rows.extend(items)
 
-# 3. Schlaf (optional, da Uhr nicht immer getragen)
+# Schlaf (optional, falls Uhr getragen)
 sleep_rows: list[dict] = []
 for s_str, e_str in date_chunks(start_date, end_date, 31):
-    payload, err = garmin_get(
+    payload = garmin_get(
         token,
         "/sleep-service/sleep/dailySleepSummariesByDate",
         {"startDate": s_str, "endDate": e_str},
     )
-    if err:
-        warnings.append(err)
-    elif isinstance(payload, list):
+    if isinstance(payload, list):
         sleep_rows.extend(payload)
 
-for w in warnings:
-    st.warning(f"API-Hinweis: {w}")
-
-# Aktivitäten-DataFrame aufbereiten
-act_records = []
+records = []
 for a in activity_rows:
     a_type = a.get("activityType") or {}
-    type_key = a_type.get("typeKey") if isinstance(a_type, dict) else str(a_type)
-    sport = classify_sport(type_key)
-    raw_dt = a.get("startTimeLocal") or a.get("startTimeGMT") or ""
-    dist_m = float(a.get("distance") or 0.0)
-    dur_s = float(a.get("duration") or 0.0)
-    avg_hr = a.get("averageHR")
-    max_hr = a.get("maxHR")
-    te_aero = a.get("aerobicTrainingEffect")
-    te_anaero = a.get("anaerobicTrainingEffect")
-    elev_m = a.get("elevationGain")
-    cals = a.get("calories")
-    vo2 = a.get("vO2MaxValue")
-
-    act_records.append(
+    t_key = a_type.get("typeKey") if isinstance(a_type, dict) else str(a_type)
+    raw_dt = str(a.get("startTimeLocal") or a.get("startTimeGMT") or "")[:10]
+    records.append(
         {
-            "Datum": pd.to_datetime(str(raw_dt)[:10], errors="coerce"),
-            "Sport": sport,
-            "Einheit": a.get("activityName") or type_key or "Training",
-            "Distanz_km": round(dist_m / 1000.0, 2),
-            "Dauer_min": round(dur_s / 60.0, 1),
-            "Dauer_s": dur_s,
-            "Distanz_m": dist_m,
-            "Ø_HF": pd.to_numeric(avg_hr, errors="coerce"),
-            "Max_HF": pd.to_numeric(max_hr, errors="coerce"),
-            "Aero_TE": pd.to_numeric(te_aero, errors="coerce"),
-            "Anaero_TE": pd.to_numeric(te_anaero, errors="coerce"),
-            "Höhenmeter": pd.to_numeric(elev_m, errors="coerce"),
-            "Kalorien": pd.to_numeric(cals, errors="coerce"),
-            "VO2max": pd.to_numeric(vo2, errors="coerce"),
+            "Datum": pd.to_datetime(raw_dt, errors="coerce"),
+            "Sport": classify_sport(t_key),
+            "Einheit": a.get("activityName") or t_key or "Einheit",
+            "Distanz_km": round(float(a.get("distance") or 0.0) / 1000.0, 2),
+            "Dauer_min": round(float(a.get("duration") or 0.0) / 60.0, 1),
+            "Dauer_s": float(a.get("duration") or 0.0),
+            "Distanz_m": float(a.get("distance") or 0.0),
+            "HF_Schnitt": pd.to_numeric(a.get("averageHR"), errors="coerce"),
+            "Aero_TE": pd.to_numeric(a.get("aerobicTrainingEffect"), errors="coerce"),
+            "VO2max": pd.to_numeric(a.get("vO2MaxValue"), errors="coerce"),
         }
     )
 
-df_act = pd.DataFrame(act_records)
-if not df_act.empty:
-    df_act = df_act.dropna(subset=["Datum"]).sort_values("Datum")
-    if sport_filter:
-        df_act = df_act[df_act["Sport"].isin(sport_filter)]
+df_act = pd.DataFrame(records).dropna(subset=["Datum"]).sort_values("Datum") if records else pd.DataFrame()
 
-# Daily-DataFrame aufbereiten (Herz-Kreislauf & Stress)
 df_daily = pd.DataFrame(daily_rows)
 if not df_daily.empty:
-    date_col = next(
-        (c for c in ["calendarDate", "summaryDate", "date"] if c in df_daily.columns),
-        None,
-    )
-    if date_col:
-        df_daily["Datum"] = pd.to_datetime(df_daily[date_col], errors="coerce")
+    d_col = next((c for c in ["calendarDate", "summaryDate", "date"] if c in df_daily.columns), None)
+    if d_col:
+        df_daily["Datum"] = pd.to_datetime(df_daily[d_col], errors="coerce")
         df_daily = df_daily.dropna(subset=["Datum"]).sort_values("Datum")
 
-# Schlaf-DataFrame (nur Tage mit echten Schlafwerten)
-avg_sleep_h = None
-sleep_days_count = 0
-df_sleep = pd.DataFrame(sleep_rows)
-if not df_sleep.empty:
-    sec_col = next(
-        (c for c in ["sleepTimeSeconds", "durationInSeconds", "totalSleepTimeInSeconds"] if c in df_sleep.columns),
-        None,
-    )
-    if sec_col:
-        valid_sleep = pd.to_numeric(df_sleep[sec_col], errors="coerce").dropna()
-        valid_sleep = valid_sleep[valid_sleep > 0]
-        if not valid_sleep.empty:
-            avg_sleep_h = float(valid_sleep.mean() / 3600.0)
-            sleep_days_count = int(len(valid_sleep))
+# Trend-Kennzahlen (letzte 30 Tage vs. vorherige 60 Tage)
+cutoff_30 = pd.Timestamp(end_date - dt.timedelta(days=29))
+cutoff_90 = pd.Timestamp(end_date - dt.timedelta(days=89))
 
-if df_act.empty and df_daily.empty:
-    st.error("Keine echten Trainings- oder Herz-Kreislauf-Daten im gewählten Zeitraum gefunden.")
-    st.stop()
+hours_30 = df_act[df_act["Datum"] >= cutoff_30]["Dauer_min"].sum() / 60.0 if not df_act.empty else 0.0
+hours_prev = (
+    df_act[(df_act["Datum"] >= cutoff_90) & (df_act["Datum"] < cutoff_30)]["Dauer_min"].sum() / 60.0
+    if not df_act.empty
+    else 0.0
+)
+hours_trend_pct = ((hours_30 - (hours_prev / 2.0)) / (hours_prev / 2.0) * 100.0) if hours_prev > 0 else None
 
-# --- TOP KPI-LEISTE ---
-c1, c2, c3, c4, c5 = st.columns(5)
-
-total_hours = df_act["Dauer_min"].sum() / 60.0 if not df_act.empty else 0.0
-run_km = df_act.loc[df_act["Sport"] == "Laufen", "Distanz_km"].sum() if not df_act.empty else 0.0
-bike_km = df_act.loc[df_act["Sport"] == "Radfahren", "Distanz_km"].sum() if not df_act.empty else 0.0
-swim_km = df_act.loc[df_act["Sport"] == "Schwimmen", "Distanz_km"].sum() if not df_act.empty else 0.0
-
-avg_rhr = None
+rhr_recent = None
+rhr_baseline = None
 if not df_daily.empty and "restingHeartRate" in df_daily.columns:
-    rhr_vals = pd.to_numeric(df_daily["restingHeartRate"], errors="coerce").dropna()
-    rhr_vals = rhr_vals[rhr_vals > 0]
-    if not rhr_vals.empty:
-        avg_rhr = float(rhr_vals.mean())
+    rhr_s = pd.to_numeric(df_daily["restingHeartRate"], errors="coerce")
+    m_recent = rhr_s[df_daily["Datum"] >= cutoff_30].dropna()
+    m_recent = m_recent[m_recent > 0]
+    m_base = rhr_s.dropna()
+    m_base = m_base[m_base > 0]
+    if not m_recent.empty:
+        rhr_recent = float(m_recent.mean())
+    if not m_base.empty:
+        rhr_baseline = float(m_base.mean())
 
-latest_vo2 = None
-if not df_act.empty and df_act["VO2max"].notna().any():
-    latest_vo2 = float(df_act["VO2max"].dropna().iloc[-1])
+vo2_latest = float(df_act["VO2max"].dropna().iloc[-1]) if (not df_act.empty and df_act["VO2max"].notna().any()) else None
 
-c1.metric("Trainingszeit", f"{total_hours:.1f} h")
-c2.metric("Laufen", f"{run_km:.1f} km")
-c3.metric("Radfahren", f"{bike_km:.1f} km")
-c4.metric("Schwimmen", f"{swim_km:.2f} km")
-c5.metric(
-    "Ø Ruhepuls / VO2max",
-    f"{avg_rhr:.0f} bpm" if avg_rhr is not None else "–",
-    delta=f"VO2max {latest_vo2:.0f}" if latest_vo2 is not None else None,
+strength_count_30 = (
+    int((df_act[(df_act["Datum"] >= cutoff_30) & (df_act["Sport"] == "Kraft & Athletik")].shape[0]))
+    if not df_act.empty
+    else 0
 )
 
-# --- TABS FÜR SPORT & HERZ-KREISLAUF ---
-tab1, tab2, tab3 = st.tabs(
-    ["Triathlon-Training", "Herz & Kreislauf", "Letzte Einheiten"]
-)
+sleep_avg_h = None
+sleep_nights = 0
+if sleep_rows:
+    df_sl = pd.DataFrame(sleep_rows)
+    s_col = next((c for c in ["sleepTimeSeconds", "durationInSeconds", "totalSleepTimeInSeconds"] if c in df_sl.columns), None)
+    if s_col:
+        vals = pd.to_numeric(df_sl[s_col], errors="coerce").dropna()
+        vals = vals[vals > 0]
+        if not vals.empty:
+            sleep_avg_h = float(vals.mean() / 3600.0)
+            sleep_nights = int(len(vals))
 
-with tab1:
-    if df_act.empty:
-        st.info("Keine Aktivitäten für den gewählten Filter/Zeitraum gefunden.")
-    else:
-        df_act["Woche"] = df_act["Datum"].dt.to_period("W").apply(lambda r: r.start_time)
-        weekly_hours = (
-            df_act.groupby(["Woche", "Sport"], as_index=False)["Dauer_min"].sum()
-        )
-        weekly_hours["Stunden"] = weekly_hours["Dauer_min"] / 60.0
+# KPI-Cards
+k1, k2, k3, k4 = st.columns(4)
+with k1:
+    delta_txt = f"{hours_trend_pct:+.0f}% vs. 60-Tage-Schnitt" if hours_trend_pct is not None else "Basis wird aufgebaut"
+    st.markdown(
+        f'<div class="ap-card"><div class="ap-label">Umfang (30 Tage)</div><div class="ap-val">{hours_30:.1f} h</div><div class="ap-delta">{delta_txt}</div></div>',
+        unsafe_allow_html=True,
+    )
+with k2:
+    rhr_delta = (
+        f"{rhr_recent - rhr_baseline:+.1f} bpm vs. Jahres-Ruhepuls"
+        if (rhr_recent is not None and rhr_baseline is not None)
+        else "Keine Ruhepuls-Daten"
+    )
+    st.markdown(
+        f'<div class="ap-card"><div class="ap-label">Ruhepuls (30 Tage)</div><div class="ap-val">{f"{rhr_recent:.0f} bpm" if rhr_recent else "–"}</div><div class="ap-delta">{rhr_delta}</div></div>',
+        unsafe_allow_html=True,
+    )
+with k3:
+    st.markdown(
+        f'<div class="ap-card"><div class="ap-label">Kraft &amp; Athletik (30 Tage)</div><div class="ap-val">{strength_count_30} Einheiten</div><div class="ap-delta">Stütze für Gelenke &amp; Muskelaufbau</div></div>',
+        unsafe_allow_html=True,
+    )
+with k4:
+    vo2_txt = f"VO2max (Sauerstoff-Aufnahme): {vo2_latest:.0f}" if vo2_latest else "VO2max noch nicht erfasst"
+    sleep_val = f"{sleep_avg_h:.1f} h Schlaf" if sleep_avg_h else "Schlaf optional"
+    st.markdown(
+        f'<div class="ap-card"><div class="ap-label">Fitness &amp; Erholung</div><div class="ap-val">{sleep_val}</div><div class="ap-delta">{vo2_txt}</div></div>',
+        unsafe_allow_html=True,
+    )
 
-        fig_vol = px.bar(
-            weekly_hours,
-            x="Woche",
+# Nur 2 wertvolle Charts: 1) Multisport-Verlauf (inkl. Kraft), 2) Ruhepuls-Trend
+ch1, ch2 = st.columns([1.35, 1])
+
+with ch1:
+    if not df_act.empty:
+        df_act["Monat"] = df_act["Datum"].dt.to_period("M").dt.to_timestamp()
+        monthly = df_act.groupby(["Monat", "Sport"], as_index=False)["Dauer_min"].sum()
+        monthly["Stunden"] = monthly["Dauer_min"] / 60.0
+        fig_m = px.bar(
+            monthly,
+            x="Monat",
             y="Stunden",
             color="Sport",
-            title="Wöchentliches Trainingsvolumen (Stunden nach Disziplin)",
             barmode="stack",
+            title="Monatlicher Trainingsumfang (alle Sportarten, Stunden)",
+            template="plotly_dark",
         )
-        st.plotly_chart(fig_vol, use_container_width=True)
+        fig_m.update_layout(paper_bgcolor="#111827", plot_bgcolor="#111827", margin=dict(t=42, b=20, l=10, r=10))
+        st.plotly_chart(fig_m, use_container_width=True)
+    else:
+        st.info("Keine Aktivitäten im Zeitraum gefunden.")
 
-        col_l, col_r = st.columns(2)
-        with col_l:
-            dist_by_sport = df_act.groupby("Sport", as_index=False)["Distanz_km"].sum()
-            fig_dist = px.bar(
-                dist_by_sport,
-                x="Sport",
-                y="Distanz_km",
-                color="Sport",
-                title="Gesamtdistanz nach Disziplin (km)",
+with ch2:
+    if not df_daily.empty and "restingHeartRate" in df_daily.columns:
+        rhr_df = df_daily[["Datum", "restingHeartRate"]].copy()
+        rhr_df["Ruhepuls"] = pd.to_numeric(rhr_df["restingHeartRate"], errors="coerce")
+        rhr_df = rhr_df.dropna().query("Ruhepuls > 0")
+        if not rhr_df.empty:
+            rhr_df["Trend_14T"] = rhr_df["Ruhepuls"].rolling(14, min_periods=1).mean()
+            fig_r = px.line(
+                rhr_df,
+                x="Datum",
+                y=["Ruhepuls", "Trend_14T"],
+                title="Herz-Kreislauf-Trend: Ruhepuls & 14-Tage-Glättung",
+                template="plotly_dark",
             )
-            st.plotly_chart(fig_dist, use_container_width=True)
-        with col_r:
-            hr_df = df_act.dropna(subset=["Ø_HF"])
-            if not hr_df.empty:
-                fig_hr_sport = px.scatter(
-                    hr_df,
-                    x="Datum",
-                    y="Ø_HF",
-                    color="Sport",
-                    size="Dauer_min",
-                    hover_data=["Einheit", "Distanz_km", "Aero_TE"],
-                    title="Trainings-Herzfrequenz & Dauer je Einheit",
-                )
-                st.plotly_chart(fig_hr_sport, use_container_width=True)
-            else:
-                st.info("Keine Herzfrequenz-Daten in den Aktivitäten vorhanden.")
-
-with tab2:
-    col_h1, col_h2 = st.columns(2)
-    with col_h1:
-        if not df_daily.empty and "restingHeartRate" in df_daily.columns:
-            rhr_df = df_daily[["Datum", "restingHeartRate"]].copy()
-            rhr_df["restingHeartRate"] = pd.to_numeric(rhr_df["restingHeartRate"], errors="coerce")
-            rhr_df = rhr_df.dropna().query("restingHeartRate > 0")
-            if not rhr_df.empty:
-                fig_rhr = px.line(
-                    rhr_df,
-                    x="Datum",
-                    y="restingHeartRate",
-                    title="Verlauf Ruhepuls (bpm)",
-                )
-                st.plotly_chart(fig_rhr, use_container_width=True)
-            else:
-                st.info("Keine Ruhepuls-Werte im Zeitraum.")
+            fig_r.update_layout(paper_bgcolor="#111827", plot_bgcolor="#111827", margin=dict(t=42, b=20, l=10, r=10))
+            st.plotly_chart(fig_r, use_container_width=True)
         else:
-            st.info("Ruhepuls in Daily Summaries nicht enthalten.")
-
-    with col_h2:
-        if not df_daily.empty and "averageStressLevel" in df_daily.columns:
-            stress_df = df_daily[["Datum", "averageStressLevel"]].copy()
-            stress_df["averageStressLevel"] = pd.to_numeric(stress_df["averageStressLevel"], errors="coerce")
-            stress_df = stress_df.dropna().query("averageStressLevel > 0")
-            if not stress_df.empty:
-                fig_stress = px.line(
-                    stress_df,
-                    x="Datum",
-                    y="averageStressLevel",
-                    title="Ø Stress-Level pro Tag",
-                )
-                st.plotly_chart(fig_stress, use_container_width=True)
-            else:
-                st.info("Keine Stress-Werte im Zeitraum.")
-        else:
-            st.info("Stress-Daten in Daily Summaries nicht enthalten.")
-
-    if avg_sleep_h is not None:
-        st.caption(
-            f"Schlaf (optional, nur getragene Nächte): Ø **{avg_sleep_h:.1f} h** "
-            f"aus **{sleep_days_count}** erfassten Nächten im Zeitraum."
-        )
+            st.info("Keine Ruhepuls-Verlaufsdaten vorhanden.")
     else:
-        st.caption("Schlaf: Keine aufgezeichneten Nächte im Zeitraum (Uhr ggf. nicht getragen).")
+        st.info("Ruhepuls-Verlauf aktuell nicht verfügbar.")
 
-with tab3:
-    if df_act.empty:
-        st.info("Keine Einheiten gefunden.")
-    else:
-        display_df = df_act.sort_values("Datum", ascending=False)[
-            ["Datum", "Sport", "Einheit", "Distanz_km", "Dauer_min", "Ø_HF", "Max_HF", "Aero_TE", "Höhenmeter"]
-        ].copy()
-        display_df["Datum"] = display_df["Datum"].dt.strftime("%Y-%m-%d")
-        st.dataframe(display_df, use_container_width=True, hide_index=True)
+# Kurze Begriffserklärung (ohne Fachjargon-Hürde)
+st.markdown(
+    """
+    <div class="ap-card ap-glossary">
+      <strong>Kurz erklärt:</strong>
+      <strong>Ruhepuls</strong> = Herzschläge pro Minute in Ruhe (niedrigerer Trend zeigt oft bessere Grundlagenfitness). ·
+      <strong>VO2max</strong> = maximale Sauerstoffaufnahme (Fitness-Richtwert für Ausdauer). ·
+      <strong>Aerober Trainingseffekt (TE)</strong> = Reiz für dein Herz-Kreislauf-System (ca. 2,0–3,9 = Aufbau, ≥ 4,0 = hohe Belastung). ·
+      <strong>Schlaf</strong> ist optional und fließt nur ein, wenn die Uhr nachts getragen wurde.
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
-# --- GEMINI COACH AUS ECHTEN DATEN ---
-st.divider()
-st.subheader("KI-Trainingsanalyse & Prognose (Gemini Coach)")
-
+# Disziplin-Übersicht (kompakt)
 sport_summary = {}
 if not df_act.empty:
-    for sport_name, grp in df_act.groupby("Sport"):
+    for sp, grp in df_act.groupby("Sport"):
         d_m = float(grp["Distanz_m"].sum())
         t_s = float(grp["Dauer_s"].sum())
-        entry = {
+        item = {
             "einheiten": int(len(grp)),
-            "distanz_km": round(d_m / 1000.0, 2),
-            "stunden": round(t_s / 3600.0, 2),
-            "o_hf": round(float(grp["Ø_HF"].mean()), 1) if grp["Ø_HF"].notna().any() else None,
-            "o_aero_te": round(float(grp["Aero_TE"].mean()), 2) if grp["Aero_TE"].notna().any() else None,
+            "stunden_365d": round(t_s / 3600.0, 1),
+            "km_365d": round(d_m / 1000.0, 1) if d_m > 0 else None,
+            "hf_schnitt": round(float(grp["HF_Schnitt"].mean()), 1) if grp["HF_Schnitt"].notna().any() else None,
+            "aero_te_schnitt": round(float(grp["Aero_TE"].mean()), 2) if grp["Aero_TE"].notna().any() else None,
         }
-        if sport_name == "Laufen":
-            entry["o_pace"] = format_pace_min_per_km(d_m, t_s)
-        sport_summary[sport_name] = entry
+        if sp == "Laufen":
+            item["pace_schnitt"] = format_pace(d_m, t_s)
+        sport_summary[sp] = item
 
-coach_payload = {
-    "zeitraum_tage": days,
-    "von": start_date.isoformat(),
-    "bis": end_date.isoformat(),
-    "disziplinen": sport_summary,
-    "herz_kreislauf": {
-        "o_ruhepuls_bpm": round(avg_rhr, 1) if avg_rhr is not None else None,
-        "letzter_vo2max": round(latest_vo2, 1) if latest_vo2 is not None else None,
+payload_for_ai = {
+    "athlet": ATHLETE_PROFILE,
+    "zeitraum_tage": MAX_DAYS,
+    "trend_30d": {
+        "stunden": round(hours_30, 1),
+        "veraenderung_vs_60d_schnitt_pct": round(hours_trend_pct, 1) if hours_trend_pct is not None else None,
+        "ruhepuls_bpm": round(rhr_recent, 1) if rhr_recent is not None else None,
+        "ruhepuls_jahresbasis_bpm": round(rhr_baseline, 1) if rhr_baseline is not None else None,
+        "kraft_einheiten": strength_count_30,
+        "vo2max": vo2_latest,
     },
-    "schlaf_optional": {
-        "o_stunden": round(avg_sleep_h, 2) if avg_sleep_h is not None else None,
-        "erfasste_naechte": sleep_days_count,
-    },
+    "schlaf_optional": {"stunden_schnitt": round(sleep_avg_h, 1) if sleep_avg_h else None, "naechte": sleep_nights},
+    "alle_sportarten_365d": sport_summary,
 }
 
-if st.button("Triathlon-Analyse & Tipps generieren", type="primary"):
+st.markdown("### Coach-Briefing: Trends, Quick Wins & Anpassungen")
+if st.button("Briefing aktualisieren", type="primary"):
     client = genai.Client(api_key=gemini_key)
     prompt = (
-        "Du bist ein erfahrener Triathlon- und Ausdauer-Coach mit Fokus auf Herz-Kreislauf-Gesundheit. "
-        "Nutze AUSSCHLIESSLICH die folgenden echten JSON-Daten (keine erfundenen Werte). "
-        "Schlafdaten sind optional, weil die Uhr nicht immer getragen wird. "
-        "Antworte klar strukturiert auf Deutsch:\n"
-        "1. Form- & Belastungscheck (Laufen, Rad, Schwimmen)\n"
-        "2. Herz-Kreislauf & Erholung\n"
-        "3. 3 konkrete Trainingstipps für die nächsten Wochen\n\n"
-        f"Fokus: {focus}\n"
-        f"Daten: {json.dumps(coach_payload, ensure_ascii=False)}"
+        "Du bist ein präziser Triathlon- und Performance-Coach. Antworte auf Deutsch, "
+        "professionell und ohne unnötige Abkürzungen (erkläre Fachbegriffe kurz in Klammern). "
+        "Nutze ausschließlich die JSON-Daten. Gliedere exakt in:\n"
+        "1. Trend- & Formcheck (inkl. Hinweis auf Schlaf-Lücken, falls vorhanden)\n"
+        "2. 3 Quick Wins (sofort umsetzbar)\n"
+        "3. 4 Trainingsanpassungen (für Juni-Triathlon, Ironman-Perspektive & Muskelaufbau)\n\n"
+        f"Zusatzfokus: {coach_focus}\n"
+        f"Daten: {json.dumps(payload_for_ai, ensure_ascii=False)}"
     )
 
-    available_models: list[str] = []
+    available = []
     try:
         for m in client.models.list():
-            name = getattr(m, "name", "") or ""
-            short = name.removeprefix("models/")
+            short = (getattr(m, "name", "") or "").removeprefix("models/")
             if "gemini" in short.lower():
-                available_models.append(short)
+                available.append(short)
     except Exception:
-        available_models = []
+        available = []
 
-    preferred = [
-        m for m in available_models if "flash-lite" in m or "flash" in m
-    ] or available_models
-    candidates = list(dict.fromkeys(preferred + GEMINI_MODELS))
+    candidates = list(
+        dict.fromkeys(
+            [m for m in available if "flash-lite" in m or "flash" in m] + available + GEMINI_MODELS
+        )
+    )
 
     response = None
-    used_model = None
     last_err = None
-
     for model_name in candidates:
         for attempt in range(3):
             try:
                 response = client.models.generate_content(model=model_name, contents=prompt)
-                used_model = model_name
                 break
             except errors.APIError as exc:
                 last_err = exc
@@ -536,9 +490,6 @@ if st.button("Triathlon-Analyse & Tipps generieren", type="primary"):
             break
 
     if response is None:
-        st.error(f"Kein passendes Gemini-Modell verfügbar (Fehler: {last_err})")
-        if available_models:
-            st.caption("Gefundene Modelle: " + ", ".join(available_models[:10]))
+        st.error(f"Analyse aktuell nicht verfügbar ({last_err}).")
     else:
-        st.caption(f"Analysiert mit: {used_model}")
-        st.markdown(response.text)
+        st.markdown(f'<div class="ap-card">{response.text}</div>', unsafe_allow_html=True)
