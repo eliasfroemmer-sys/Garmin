@@ -38,6 +38,13 @@ if not garmin_key or not gemini_key:
     st.stop()
 
 
+def _extract_token_from_text(raw: str) -> str | None:
+    cleaned = raw.strip().strip('"').strip("'")
+    if cleaned.startswith("eyJ") and cleaned.count(".") == 2:
+        return cleaned
+    return None
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_garmin_token(api_key: str) -> tuple[str | None, str | None]:
     headers_variants = [
@@ -61,13 +68,20 @@ def fetch_garmin_token(api_key: str) -> tuple[str | None, str | None]:
 
         try:
             data = resp.json()
+            if isinstance(data, dict):
+                token = data.get("access_token") or data.get("accessToken")
+                if token:
+                    return str(token).strip(), None
+                return None, f"Kein access_token in Antwort: {list(data.keys())}"
+            if isinstance(data, str):
+                jwt_tok = _extract_token_from_text(data)
+                if jwt_tok:
+                    return jwt_tok, None
         except ValueError:
+            jwt_tok = _extract_token_from_text(resp.text)
+            if jwt_tok:
+                return jwt_tok, None
             return None, f"Ungültiges JSON beim Token-Abruf: {resp.text[:300]!r}"
-
-        token = data.get("access_token") or data.get("accessToken")
-        if not token:
-            return None, f"Kein access_token in Antwort: {list(data.keys())}"
-        return token, None
 
     return None, last_err or "Token-HTTP 406 (NotAcceptableException)"
 
